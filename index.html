@@ -1,0 +1,873 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Siglent SDS 2304x Advanced Analyser</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+    <style>
+        body { background-color: #0f172a; color: #f8fafc; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; }
+        .tab-active { border-bottom: 2px solid #3b82f6; color: #60a5fa; }
+        .tab-inactive { color: #94a3b8; }
+        .tab-inactive:hover { color: #f8fafc; }
+        #loader { display: none; }
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-track { background: #1e293b; }
+        ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
+        .plot-wrapper { position: absolute; top: 0; bottom: 0; left: 0; right: 0; }
+    </style>
+</head>
+<body class="h-screen flex flex-col">
+
+    <!-- Header -->
+    <header class="bg-slate-900 border-b border-slate-700 p-4 shadow-md flex-shrink-0">
+        <div class="max-w-full mx-auto flex justify-between items-center px-4">
+            <div>
+                <h1 class="text-2xl font-bold text-blue-400">Siglent Data Analyser Pro</h1>
+                <p class="text-xs text-slate-400 mt-1">Manual LOD & High-Fidelity Rendering</p>
+            </div>
+            
+            <div class="flex items-center space-x-8">
+                <div class="flex space-x-4 items-center border-r border-slate-700 pr-8">
+                    <label class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded shadow cursor-pointer transition">
+                        <span>Load CSV File</span>
+                        <input type="file" id="fileInput" accept=".csv" class="hidden">
+                    </label>
+                </div>
+                
+                <div class="text-sm font-bold text-slate-400 tracking-widest uppercase">
+                    AF ENGINEERING TOOLS
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Loading Overlay -->
+    <div id="loader" class="flex-col items-center justify-center py-12 flex-grow h-full bg-slate-900 z-50 absolute inset-0 bg-opacity-90">
+        <div class="w-12 h-12 border-4 border-blue-500 border-t-transparent rounded-full animate-spin mb-4 mt-48 mx-auto"></div>
+        <p class="text-center text-slate-300 font-medium text-lg" id="loaderText">Processing Data...</p>
+    </div>
+
+    <!-- Main Workspace -->
+    <main id="workspace" class="flex flex-row flex-grow overflow-hidden hidden">
+        
+        <!-- Oscilloscope Control Sidebar -->
+        <aside id="sidebar" class="w-72 bg-slate-800 border-r border-slate-700 p-4 flex flex-col overflow-y-auto flex-shrink-0 z-10 shadow-lg">
+            <h2 class="text-sm font-bold text-slate-400 uppercase tracking-wider mb-4 border-b border-slate-600 pb-2">Oscilloscope Controls</h2>
+            
+            <div id="channelControls" class="space-y-6">
+                <!-- Dynamically injected via JS -->
+            </div>
+            
+            <div class="mt-6 pt-4 border-t border-slate-600">
+                <h3 id="xAxisTitle" class="text-xs font-semibold text-slate-300 mb-2">Timebase (X-Axis)</h3>
+                <div class="grid grid-cols-2 gap-2 mb-2">
+                    <div>
+                        <label id="xMinLabel" class="text-[10px] text-slate-400">Min (s)</label>
+                        <input type="number" step="any" id="xMin" class="w-full bg-slate-900 border border-slate-600 text-white text-xs rounded p-1" onchange="applyScales()">
+                    </div>
+                    <div>
+                        <label id="xMaxLabel" class="text-[10px] text-slate-400">Max (s)</label>
+                        <input type="number" step="any" id="xMax" class="w-full bg-slate-900 border border-slate-600 text-white text-xs rounded p-1" onchange="applyScales()">
+                    </div>
+                </div>
+                <button onclick="applyHighFidelity()" class="w-full mt-3 bg-indigo-600 hover:bg-indigo-500 text-white text-sm py-2 rounded transition border border-indigo-400 shadow-md font-semibold">
+                    Enhance Viewport (LOD)
+                </button>
+            </div>
+
+            <div class="mt-4 flex flex-col space-y-2">
+                <button onclick="autoScale()" class="bg-blue-900 hover:bg-blue-800 text-blue-200 text-sm py-2 rounded transition border border-blue-700">Auto-Scale All</button>
+            </div>
+            
+            <div id="metadataContent" class="mt-8 pt-4 border-t border-slate-600 text-xs text-slate-400 space-y-2">
+                <!-- Metadata injected here -->
+            </div>
+        </aside>
+
+        <!-- Plot Area -->
+        <section class="flex-grow flex flex-col relative bg-slate-900">
+            <!-- Tabs -->
+            <div class="flex justify-between items-end border-b border-slate-700 bg-slate-800 px-4 pt-2 flex-shrink-0">
+                <div class="flex space-x-6">
+                    <button id="tabTime" class="pb-2 px-1 font-medium tab-active transition" onclick="switchTab('time')">Time Domain</button>
+                    <button id="tabFreq" class="pb-2 px-1 font-medium tab-inactive transition" onclick="switchTab('freq')">Frequency Domain (FFT)</button>
+                </div>
+                <div id="fftControls" class="pb-2 hidden flex space-x-4 items-center">
+                    <label class="flex items-center space-x-2 text-sm text-slate-300 cursor-pointer border-r border-slate-700 pr-4" title="Compute FFT only for the time-domain region currently visible on screen.">
+                        <input type="checkbox" id="viewportFftToggle" class="form-checkbox rounded bg-slate-900 border-slate-600 text-blue-500" onchange="recalculateFFT(true)">
+                        <span>Viewport Only</span>
+                    </label>
+                    <label class="text-sm text-slate-300">Window Function:</label>
+                    <select id="windowFunction" class="bg-slate-900 border border-slate-600 text-white text-sm rounded p-1" onchange="recalculateFFT(true)">
+                        <option value="hanning">Hanning</option>
+                        <option value="blackman">Blackman</option>
+                        <option value="rectangular">Rectangular (None)</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Plot Containers -->
+            <div class="flex-grow relative w-full h-full">
+                <div id="plotTime" class="plot-wrapper"></div>
+                <div id="plotFreq" class="plot-wrapper hidden"></div>
+            </div>
+        </section>
+    </main>
+
+    <script>
+        // Global State
+        let parsedData = {
+            metadata: {},
+            channels: [], 
+            timeVector: null,
+            interval: 0,
+            sampleRate: 0,
+            length: 0
+        };
+
+        const colors = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b']; 
+        let currentActiveTab = 'time';
+        let isRelayoutTriggered = false; 
+        
+        // Plotly strict config 
+        const PLOTLY_CONFIG = {
+            responsive: true,
+            displayModeBar: 'hover',
+            displaylogo: false,
+            modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d']
+        };
+
+        // Fast Binary Search for O(1) Zoom Slicing
+        function binarySearch(arr, val) {
+            let start = 0, end = arr.length - 1;
+            while (start <= end) {
+                let mid = Math.floor((start + end) / 2);
+                if (arr[mid] === val) return mid;
+                if (val < arr[mid]) end = mid - 1;
+                else start = mid + 1;
+            }
+            return Math.max(0, end);
+        }
+
+        // UI Interactions
+        document.getElementById('fileInput').addEventListener('change', handleFileUpload);
+        window.addEventListener('resize', () => {
+            isRelayoutTriggered = true;
+            if(currentActiveTab === 'time') Plotly.Plots.resize('plotTime');
+            if(currentActiveTab === 'freq') Plotly.Plots.resize('plotFreq');
+            setTimeout(() => { isRelayoutTriggered = false; }, 150);
+        });
+
+        function updateSidebarLabels() {
+            const isFreq = currentActiveTab === 'freq';
+            const xAxisTitle = document.getElementById('xAxisTitle');
+            const xMinLabel = document.getElementById('xMinLabel');
+            const xMaxLabel = document.getElementById('xMaxLabel');
+            
+            if (xAxisTitle) xAxisTitle.innerText = isFreq ? 'Frequency (X-Axis)' : 'Timebase (X-Axis)';
+            if (xMinLabel) xMinLabel.innerText = isFreq ? 'Min (Hz)' : 'Min (s)';
+            if (xMaxLabel) xMaxLabel.innerText = isFreq ? 'Max (Hz)' : 'Max (s)';
+            
+            document.querySelectorAll('.y-axis-label-min').forEach(el => el.innerText = isFreq ? 'Min (dBV)' : 'Min (V)');
+            document.querySelectorAll('.y-axis-label-max').forEach(el => el.innerText = isFreq ? 'Max (dBV)' : 'Max (V)');
+        }
+
+        function populateSidebarFromPlot(plotId) {
+            const plotDiv = document.getElementById(plotId);
+            if (!plotDiv || !plotDiv.layout) return;
+            const layout = plotDiv.layout;
+            
+            try {
+                if(layout.xaxis && layout.xaxis.range) {
+                    const r0 = layout.xaxis.range[0];
+                    const r1 = layout.xaxis.range[1];
+                    if (r0 !== undefined && r1 !== undefined) {
+                        document.getElementById('xMin').value = Number(r0).toExponential(3);
+                        document.getElementById('xMax').value = Number(r1).toExponential(3);
+                    }
+                }
+                
+                parsedData.channels.forEach((_, idx) => {
+                    const yAxis = idx === 0 ? layout.yaxis : layout[`yaxis${idx + 1}`];
+                    if(yAxis && yAxis.range) {
+                        const yr0 = yAxis.range[0];
+                        const yr1 = yAxis.range[1];
+                        if (yr0 !== undefined && yr1 !== undefined) {
+                            document.getElementById(`yMin${idx}`).value = Number(yr0).toFixed(3);
+                            document.getElementById(`yMax${idx}`).value = Number(yr1).toFixed(3);
+                        }
+                    }
+                });
+            } catch (error) {
+                console.warn("Plotly layout properties not fully initialised. Deferring UI update.", error);
+            }
+        }
+
+        function switchTab(tab) {
+            currentActiveTab = tab;
+            const timeTab = document.getElementById('tabTime');
+            const freqTab = document.getElementById('tabFreq');
+            const plotTime = document.getElementById('plotTime');
+            const plotFreq = document.getElementById('plotFreq');
+            const fftControls = document.getElementById('fftControls');
+
+            isRelayoutTriggered = true; 
+
+            if (tab === 'time') {
+                timeTab.className = 'pb-2 px-1 font-medium tab-active transition';
+                freqTab.className = 'pb-2 px-1 font-medium tab-inactive transition';
+                plotTime.classList.remove('hidden');
+                plotFreq.classList.add('hidden');
+                fftControls.classList.add('hidden');
+                
+                Plotly.Plots.resize('plotTime');
+                updateSidebarLabels();
+                populateSidebarFromPlot('plotTime');
+            } else {
+                timeTab.className = 'pb-2 px-1 font-medium tab-inactive transition';
+                freqTab.className = 'pb-2 px-1 font-medium tab-active transition';
+                plotTime.classList.add('hidden');
+                plotFreq.classList.remove('hidden');
+                fftControls.classList.remove('hidden');
+                
+                if (plotFreq.innerHTML === '') {
+                    recalculateFFT(true); 
+                } else {
+                    Plotly.Plots.resize('plotFreq');
+                    updateSidebarLabels();
+                    populateSidebarFromPlot('plotFreq');
+                }
+            }
+            setTimeout(() => { isRelayoutTriggered = false; }, 150);
+        }
+
+        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+        function showLoader(text) {
+            document.getElementById('loader').style.display = 'flex';
+            document.getElementById('loaderText').innerText = text;
+            document.getElementById('workspace').classList.add('hidden');
+        }
+
+        function hideLoader() {
+            document.getElementById('loader').style.display = 'none';
+            document.getElementById('workspace').classList.remove('hidden');
+        }
+
+        async function handleFileUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            showLoader('Reading file into memory...');
+            await sleep(50); 
+
+            const reader = new FileReader();
+            reader.onload = async (e) => {
+                const text = e.target.result;
+                await parseSiglentCSV(text);
+            };
+            reader.readAsText(file);
+        }
+
+        async function parseSiglentCSV(text) {
+            showLoader('Extracting Header & Metadata...');
+            await sleep(50);
+
+            const lines = text.split(/\r?\n/);
+            const metadata = {};
+            let dataStartIndex = 0;
+            let numChannels = 1;
+            
+            for (let i = 0; i < Math.min(100, lines.length); i++) {
+                const line = lines[i].trim();
+                if (line.includes('ch1_time') || line.includes('Volt') || line.includes('Second')) {
+                    dataStartIndex = i + 1;
+                    numChannels = (line.match(/time/g) || []).length;
+                    if (numChannels === 0) numChannels = 1;
+                    break;
+                }
+                if (line.includes(':')) {
+                    let sepIdx = line.indexOf(':');
+                    let key = line.substring(0, sepIdx).trim();
+                    let val = line.substring(sepIdx + 1).trim();
+                    if (key && val) metadata[key] = val;
+                }
+            }
+
+            const cleanNum = (str) => {
+                if (!str) return 0;
+                // Handle legacy European headers silently while preferring standards
+                return parseFloat(str.replace(/[^0-9.,-]/g, '').replace(',', '.'));
+            };
+
+            let sampleRateStr = metadata['Sample Rate'] || '1MSa/s';
+            let sampleRate = cleanNum(sampleRateStr);
+            if (sampleRateStr.includes('M')) sampleRate *= 1e6;
+            if (sampleRateStr.includes('k')) sampleRate *= 1e3;
+            
+            let intervalStr = metadata['Interval'] || '1us';
+            let interval = cleanNum(intervalStr);
+            if (intervalStr.includes('ns')) interval *= 1e-9;
+            if (intervalStr.includes('us')) interval *= 1e-6;
+            if (intervalStr.includes('ms')) interval *= 1e-3;
+
+            let delayStr = metadata['Delay'] || '0s';
+            let delay = cleanNum(delayStr);
+            if (delayStr.includes('ms')) delay *= 1e-3;
+            if (delayStr.includes('us')) delay *= 1e-6;
+
+            let length = parseInt(metadata['Length'] || '1000');
+
+            parsedData.metadata = metadata;
+            parsedData.sampleRate = sampleRate;
+            parsedData.interval = interval;
+            parsedData.length = length;
+            
+            parsedData.channels = Array.from({length: numChannels}, (_, i) => ({
+                name: `CH${i+1}`,
+                data: new Float64Array(length),
+                fftMag: null,
+                fftFreq: null
+            }));
+            
+            parsedData.timeVector = new Float64Array(length);
+            for(let i = 0; i < length; i++) {
+                parsedData.timeVector[i] = delay + (i * interval);
+            }
+
+            renderMetadataBox();
+
+            showLoader(`Parsing ${length.toLocaleString()} points...`);
+            await sleep(50);
+
+            let validRows = 0;
+
+            // Highly optimised, standard CSV parsing loop (O(N))
+            for (let i = dataStartIndex; i < lines.length && validRows < length; i++) {
+                let line = lines[i].trim();
+                if (line.length < 5) continue; 
+
+                let parts = line.split(',');
+
+                for (let c = 0; c < numChannels; c++) {
+                    let valStr = parts[(c * 2) + 1];
+                    if (valStr !== undefined) {
+                        parsedData.channels[c].data[validRows] = parseFloat(valStr) || 0;
+                    }
+                }
+                validRows++;
+            }
+
+            buildControlSidebar();
+
+            showLoader('Rendering Initial Subplots...');
+            await sleep(50);
+            
+            await renderTimeDomain();
+            
+            hideLoader();
+            isRelayoutTriggered = true; 
+            
+            await Plotly.Plots.resize('plotTime');
+            
+            setTimeout(() => {
+                updateSidebarLabels();
+                populateSidebarFromPlot('plotTime');
+                bindZoomEvents();
+                isRelayoutTriggered = false;
+            }, 100);
+        }
+
+        function renderMetadataBox() {
+            const container = document.getElementById('metadataContent');
+            container.innerHTML = `
+                <div><span class="text-slate-500">Sample Rate:</span> <br><span class="font-semibold text-blue-400">${parsedData.metadata['Sample Rate'] || 'N/A'}</span></div>
+                <div><span class="text-slate-500">Interval:</span> <br><span class="font-semibold text-blue-400">${parsedData.metadata['Interval'] || 'N/A'}</span></div>
+                <div><span class="text-slate-500">Length:</span> <br><span class="font-semibold text-blue-400">${parsedData.length.toLocaleString()} pts</span></div>
+                <div><span class="text-slate-500">Delay:</span> <br><span class="font-semibold text-blue-400">${parsedData.metadata['Delay'] || '0s'}</span></div>
+            `;
+        }
+
+        function buildControlSidebar() {
+            const container = document.getElementById('channelControls');
+            container.innerHTML = '';
+
+            parsedData.channels.forEach((ch, idx) => {
+                const color = colors[idx % colors.length];
+
+                const html = `
+                <div class="bg-slate-900 rounded p-3 border-l-4" style="border-color: ${color}">
+                    <div class="flex items-center justify-between mb-2">
+                        <label class="flex items-center space-x-2 text-sm font-semibold text-slate-200 cursor-pointer">
+                            <input type="checkbox" id="toggleCh${idx}" checked class="form-checkbox rounded bg-slate-800 border-slate-600" style="color: ${color}" onchange="toggleChannel(${idx})">
+                            <span>${ch.name}</span>
+                        </label>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="text-[10px] text-slate-400 y-axis-label-min">Min (V)</label>
+                            <input type="number" step="any" id="yMin${idx}" value="0" class="w-full bg-slate-800 border border-slate-700 text-white text-xs rounded p-1" onchange="applyScales()">
+                        </div>
+                        <div>
+                            <label class="text-[10px] text-slate-400 y-axis-label-max">Max (V)</label>
+                            <input type="number" step="any" id="yMax${idx}" value="0" class="w-full bg-slate-800 border border-slate-700 text-white text-xs rounded p-1" onchange="applyScales()">
+                        </div>
+                    </div>
+                </div>
+                `;
+                container.insertAdjacentHTML('beforeend', html);
+            });
+        }
+
+        function getVisibleChannels() {
+            if(parsedData.channels.length === 0) return [];
+            return parsedData.channels.map((_, idx) => {
+                const el = document.getElementById(`toggleCh${idx}`);
+                return el ? el.checked : true;
+            });
+        }
+
+        function updatePlotLayouts() {
+            const visibleMask = getVisibleChannels();
+            const numVisible = visibleMask.filter(v => v).length || 1; 
+            
+            const gap = 0.05;
+            const height = (1 - (numVisible - 1) * gap) / numVisible;
+            
+            let visibleCount = 0;
+            const layoutUpdate = {};
+            
+            for (let i = 0; i < parsedData.channels.length; i++) {
+                let yDomainKey = i === 0 ? 'yaxis.domain' : `yaxis${i + 1}.domain`;
+                let yVisibleKey = i === 0 ? 'yaxis.visible' : `yaxis${i + 1}.visible`;
+                
+                if (visibleMask[i]) {
+                    let top = 1 - visibleCount * (height + gap);
+                    let bottom = top - height;
+                    layoutUpdate[yDomainKey] = [bottom, top];
+                    layoutUpdate[yVisibleKey] = true;
+                    visibleCount++;
+                } else {
+                    layoutUpdate[yDomainKey] = [0, 0];
+                    layoutUpdate[yVisibleKey] = false;
+                }
+            }
+            
+            isRelayoutTriggered = true; 
+            if(document.getElementById('plotTime').innerHTML !== '') Plotly.relayout('plotTime', layoutUpdate);
+            if(document.getElementById('plotFreq').innerHTML !== '') Plotly.relayout('plotFreq', layoutUpdate);
+            setTimeout(() => { isRelayoutTriggered = false; }, 50);
+        }
+
+        function toggleChannel(idx) {
+            const isChecked = document.getElementById(`toggleCh${idx}`).checked;
+            const updateTrace = { visible: isChecked ? true : false }; 
+            
+            if(document.getElementById('plotTime').innerHTML !== '') {
+                Plotly.restyle('plotTime', updateTrace, [idx]);
+            }
+            if(document.getElementById('plotFreq').innerHTML !== '') {
+                Plotly.restyle('plotFreq', updateTrace, [idx]);
+            }
+            
+            updatePlotLayouts();
+        }
+
+        function applyScales() {
+            const xMin = parseFloat(document.getElementById('xMin').value);
+            const xMax = parseFloat(document.getElementById('xMax').value);
+            
+            const layoutUpdate = {};
+            
+            if (!isNaN(xMin) && !isNaN(xMax)) {
+                layoutUpdate['xaxis.range'] = [xMin, xMax];
+                layoutUpdate['xaxis.autorange'] = false;
+            }
+
+            parsedData.channels.forEach((_, idx) => {
+                const yMin = parseFloat(document.getElementById(`yMin${idx}`).value);
+                const yMax = parseFloat(document.getElementById(`yMax${idx}`).value);
+                
+                if (!isNaN(yMin) && !isNaN(yMax)) {
+                    const axisKeyRange = idx === 0 ? 'yaxis.range' : `yaxis${idx + 1}.range`;
+                    const axisKeyAuto = idx === 0 ? 'yaxis.autorange' : `yaxis${idx + 1}.autorange`;
+                    
+                    layoutUpdate[axisKeyRange] = [yMin, yMax];
+                    layoutUpdate[axisKeyAuto] = false;
+                }
+            });
+
+            if (Object.keys(layoutUpdate).length > 0) {
+                const targetPlot = currentActiveTab === 'time' ? 'plotTime' : 'plotFreq';
+                Plotly.relayout(targetPlot, layoutUpdate);
+            }
+        }
+
+        // --- Manual LOD Trigger ---
+        function applyHighFidelity() {
+            const domain = currentActiveTab;
+            const plotId = domain === 'time' ? 'plotTime' : 'plotFreq';
+            const xMin = parseFloat(document.getElementById('xMin').value);
+            const xMax = parseFloat(document.getElementById('xMax').value);
+            
+            if (isNaN(xMin) || isNaN(xMax)) return;
+            
+            showLoader('Enhancing Resolution...');
+            setTimeout(() => {
+                updateDynamicTraces(plotId, domain, xMin, xMax);
+                hideLoader();
+            }, 50); // Short delay to allow UI to render the loader
+        }
+
+        function autoScale() {
+            const layoutUpdate = { 'xaxis.autorange': true };
+            parsedData.channels.forEach((_, idx) => {
+                const axisKey = idx === 0 ? 'yaxis.autorange' : `yaxis${idx + 1}.autorange`;
+                layoutUpdate[axisKey] = true;
+            });
+            
+            const targetPlot = currentActiveTab === 'time' ? 'plotTime' : 'plotFreq';
+            Plotly.relayout(targetPlot, layoutUpdate);
+            
+            // Revert back to the global macro-decimation view
+            setTimeout(() => {
+                updateDynamicTraces(targetPlot, currentActiveTab); 
+                populateSidebarFromPlot(targetPlot);
+            }, 100);
+        }
+
+        function minMaxDecimate(x, y, targetPoints) {
+            const n = x.length;
+            if (n <= targetPoints) return { x: Array.from(x), y: Array.from(y) };
+            
+            const blockSize = Math.floor(n / (targetPoints / 2));
+            const resX = new Float64Array(targetPoints);
+            const resY = new Float64Array(targetPoints);
+            let idx = 0;
+
+            for (let i = 0; i < n; i += blockSize) {
+                let min = Infinity, max = -Infinity;
+                let minIdx = i, maxIdx = i;
+                const end = Math.min(i + blockSize, n);
+                
+                for (let j = i; j < end; j++) {
+                    const val = y[j];
+                    if (val < min) { min = val; minIdx = j; }
+                    if (val > max) { max = val; maxIdx = j; }
+                }
+                
+                if (minIdx < maxIdx) {
+                    if (idx < targetPoints) { resX[idx] = x[minIdx]; resY[idx++] = min; }
+                    if (idx < targetPoints) { resX[idx] = x[maxIdx]; resY[idx++] = max; }
+                } else {
+                    if (idx < targetPoints) { resX[idx] = x[maxIdx]; resY[idx++] = max; }
+                    if (idx < targetPoints) { resX[idx] = x[minIdx]; resY[idx++] = min; }
+                }
+            }
+            return { x: resX.slice(0, idx), y: resY.slice(0, idx) };
+        }
+
+        function updateDynamicTraces(plotId, domain, xMin, xMax) {
+            const isFreq = domain === 'freq';
+            const tracesX = [];
+            const tracesY = [];
+            const indices = [];
+            const visibleMask = getVisibleChannels();
+
+            for (let i = 0; i < parsedData.channels.length; i++) {
+                if (!visibleMask[i]) continue;
+                
+                const ch = parsedData.channels[i];
+                let rawX, rawY;
+                
+                if (isFreq) {
+                    if (!ch.fftMag) continue; 
+                    rawX = ch.fftFreq;
+                    rawY = ch.fftMag;
+                } else {
+                    rawX = parsedData.timeVector;
+                    rawY = ch.data;
+                }
+
+                if (!rawX || rawX.length === 0) continue;
+
+                let startIndex = 0, endIndex = rawX.length - 1;
+                if (xMin !== undefined && xMax !== undefined) {
+                    startIndex = binarySearch(rawX, xMin);
+                    endIndex = binarySearch(rawX, xMax);
+                    if(endIndex < rawX.length - 1) endIndex++;
+                }
+
+                const sliceX = rawX.subarray(startIndex, endIndex + 1);
+                const sliceY = rawY.subarray(startIndex, endIndex + 1);
+                
+                const decimated = minMaxDecimate(sliceX, sliceY, 8000);
+                tracesX.push(decimated.x);
+                tracesY.push(decimated.y);
+                indices.push(i);
+            }
+
+            if (indices.length > 0) {
+                const update = { x: tracesX, y: tracesY };
+                Plotly.restyle(plotId, update, indices);
+            }
+        }
+
+        function bindZoomEvents() {
+            // Decoupled from automatic LOD re-decimation to prevent thread locking.
+            // Zooming now strictly relies on CSS/SVG stretching, awaiting explicit manual enhancement.
+            const handleZoom = (e, domain) => {
+                if (isRelayoutTriggered) return;
+                const plotId = domain === 'time' ? 'plotTime' : 'plotFreq';
+                setTimeout(() => populateSidebarFromPlot(plotId), 50);
+            };
+
+            const plotTime = document.getElementById('plotTime');
+            const plotFreq = document.getElementById('plotFreq');
+            
+            if(plotTime) plotTime.on('plotly_relayout', (e) => handleZoom(e, 'time'));
+            if(plotFreq) plotFreq.on('plotly_relayout', (e) => handleZoom(e, 'freq'));
+        }
+
+        function generateSubplotLayout(numChannels, xTitle) {
+            const layout = {
+                title: false,
+                paper_bgcolor: 'rgba(0,0,0,0)',
+                plot_bgcolor: 'rgba(30,41,59,0.5)',
+                font: { color: '#cbd5e1' },
+                xaxis: { title: xTitle, gridcolor: '#334155', zerolinecolor: '#475569' },
+                margin: { l: 60, r: 20, t: 30, b: 50 }, 
+                hovermode: 'x unified',
+                showlegend: false,
+                autosize: true,
+                uirevision: 'true' 
+            };
+
+            const visibleMask = getVisibleChannels();
+            const numVisible = visibleMask.filter(v => v).length || 1;
+            const gap = 0.05;
+            const height = (1 - (numVisible - 1) * gap) / numVisible;
+
+            let visibleCount = 0;
+            for (let i = 0; i < numChannels; i++) {
+                let yAxisKey = i === 0 ? 'yaxis' : `yaxis${i + 1}`;
+                
+                if (visibleMask[i]) {
+                    let top = 1 - visibleCount * (height + gap);
+                    let bottom = top - height;
+                    
+                    layout[yAxisKey] = {
+                        domain: [bottom, top],
+                        title: { text: parsedData.channels[i].name, font: { size: 11, color: colors[i % colors.length] } },
+                        gridcolor: '#334155', 
+                        zerolinecolor: '#475569',
+                        visible: true
+                    };
+                    visibleCount++;
+                } else {
+                    layout[yAxisKey] = { domain: [0, 0], visible: false };
+                }
+            }
+            return layout;
+        }
+
+        async function renderTimeDomain() {
+            const traces = [];
+            const visibleMask = getVisibleChannels();
+
+            for (let i = 0; i < parsedData.channels.length; i++) {
+                const ch = parsedData.channels[i];
+                const decimated = minMaxDecimate(parsedData.timeVector, ch.data, 8000);
+                
+                traces.push({
+                    x: decimated.x,
+                    y: decimated.y,
+                    name: ch.name,
+                    type: 'scatter', 
+                    mode: 'lines',
+                    xaxis: 'x',
+                    yaxis: i === 0 ? 'y' : `y${i + 1}`,
+                    visible: visibleMask[i] ? true : false,
+                    opacity: 1, 
+                    line: { width: 1.5, color: colors[i % colors.length] }
+                });
+            }
+
+            const layout = generateSubplotLayout(parsedData.channels.length, 'Time (s)');
+            // Ensure WebGL/SVG renders before proceeding
+            await Plotly.newPlot('plotTime', traces, layout, PLOTLY_CONFIG);
+        }
+
+        async function recalculateFFT(forceRecalculate = false) {
+            showLoader('Computing Radix-2 FFT...');
+            await sleep(50);
+
+            const windowType = document.getElementById('windowFunction').value;
+            const viewportOnly = document.getElementById('viewportFftToggle').checked;
+            const traces = [];
+            const visibleMask = getVisibleChannels();
+
+            // Safely extract the current time domain limits natively from the background plot object
+            let tMin = parsedData.timeVector ? parsedData.timeVector[0] : 0;
+            let tMax = parsedData.timeVector ? parsedData.timeVector[parsedData.length - 1] : 0;
+            const timePlot = document.getElementById('plotTime');
+            if (timePlot && timePlot.layout && timePlot.layout.xaxis && timePlot.layout.xaxis.range) {
+                tMin = timePlot.layout.xaxis.range[0];
+                tMax = timePlot.layout.xaxis.range[1];
+            }
+
+            for (let i = 0; i < parsedData.channels.length; i++) {
+                const ch = parsedData.channels[i];
+                let activeMag, activeFreq;
+                
+                if (viewportOnly) {
+                    // Extract strictly the visible time array bounds via binary search
+                    let startIndex = binarySearch(parsedData.timeVector, tMin);
+                    let endIndex = binarySearch(parsedData.timeVector, tMax);
+                    if (endIndex < parsedData.timeVector.length - 1) endIndex++;
+                    
+                    const slice = ch.data.subarray(startIndex, endIndex + 1);
+                    
+                    // Determine new optimal N for isolated subset
+                    let n = 1;
+                    while (n <= slice.length) n *= 2;
+                    n /= 2; 
+                    if (n < 2) n = 2; // Mathematical guard for extreme micro-zooming
+
+                    const real = new Float64Array(n);
+                    const imag = new Float64Array(n);
+                    
+                    for (let j = 0; j < n; j++) {
+                        let win = 1;
+                        if (windowType === 'hanning') {
+                            win = 0.5 * (1 - Math.cos(2 * Math.PI * j / (n - 1)));
+                        } else if (windowType === 'blackman') {
+                            win = 0.42 - 0.5 * Math.cos(2 * Math.PI * j / (n - 1)) + 0.08 * Math.cos(4 * Math.PI * j / (n - 1));
+                        }
+                        real[j] = slice[j] * win;
+                        imag[j] = 0;
+                    }
+
+                    computeRadix2FFT(real, imag);
+
+                    const halfN = n / 2;
+                    activeMag = new Float64Array(halfN);
+                    activeFreq = new Float64Array(halfN);
+                    const df = parsedData.sampleRate / n;
+
+                    for (let j = 0; j < halfN; j++) {
+                        const magnitude = Math.sqrt(real[j]*real[j] + imag[j]*imag[j]) / n;
+                        activeMag[j] = 20 * Math.log10(magnitude + 1e-12); 
+                        activeFreq[j] = j * df;
+                    }
+                } else {
+                    // Fall back to full array global cache
+                    if (!ch.fftMag || forceRecalculate) {
+                        let n = 1;
+                        while (n <= ch.data.length) n *= 2;
+                        n /= 2; 
+
+                        const real = new Float64Array(n);
+                        const imag = new Float64Array(n);
+                        
+                        for (let j = 0; j < n; j++) {
+                            let win = 1;
+                            if (windowType === 'hanning') {
+                                win = 0.5 * (1 - Math.cos(2 * Math.PI * j / (n - 1)));
+                            } else if (windowType === 'blackman') {
+                                win = 0.42 - 0.5 * Math.cos(2 * Math.PI * j / (n - 1)) + 0.08 * Math.cos(4 * Math.PI * j / (n - 1));
+                            }
+                            real[j] = ch.data[j] * win;
+                            imag[j] = 0;
+                        }
+
+                        computeRadix2FFT(real, imag);
+
+                        const halfN = n / 2;
+                        ch.fftMag = new Float64Array(halfN);
+                        ch.fftFreq = new Float64Array(halfN);
+                        const df = parsedData.sampleRate / n;
+
+                        for (let j = 0; j < halfN; j++) {
+                            const magnitude = Math.sqrt(real[j]*real[j] + imag[j]*imag[j]) / n;
+                            ch.fftMag[j] = 20 * Math.log10(magnitude + 1e-12); 
+                            ch.fftFreq[j] = j * df;
+                        }
+                    }
+                    activeMag = ch.fftMag;
+                    activeFreq = ch.fftFreq;
+                }
+
+                // Execute rendering presentation logic
+                const decimatedFFT = minMaxDecimate(activeFreq, activeMag, 8000);
+
+                traces.push({
+                    x: decimatedFFT.x,
+                    y: decimatedFFT.y,
+                    name: ch.name + ' FFT',
+                    type: 'scatter',
+                    mode: 'lines',
+                    xaxis: 'x',
+                    yaxis: i === 0 ? 'y' : `y${i + 1}`,
+                    visible: visibleMask[i] ? true : false,
+                    opacity: 1, 
+                    line: { width: 1.5, color: colors[i % colors.length] }
+                });
+            }
+
+            const layout = generateSubplotLayout(parsedData.channels.length, 'Frequency (Hz)');
+            await Plotly.newPlot('plotFreq', traces, layout, PLOTLY_CONFIG);
+            
+            hideLoader();
+            isRelayoutTriggered = true;
+            
+            document.getElementById('plotFreq').on('plotly_relayout', (e) => {
+                 if(isRelayoutTriggered) return;
+                 setTimeout(() => populateSidebarFromPlot('plotFreq'), 50);
+            });
+            
+            setTimeout(() => {
+                updateSidebarLabels();
+                populateSidebarFromPlot('plotFreq');
+                isRelayoutTriggered = false;
+            }, 100);
+        }
+
+        function computeRadix2FFT(real, imag) {
+            const n = real.length;
+            let j = 0;
+            for (let i = 0; i < n; i++) {
+                if (j > i) {
+                    let tr = real[j]; real[j] = real[i]; real[i] = tr;
+                    let ti = imag[j]; imag[j] = imag[i]; imag[i] = ti;
+                }
+                let m = n >> 1;
+                while (m >= 1 && j >= m) { j -= m; m >>= 1; }
+                j += m;
+            }
+            for (let size = 2; size <= n; size *= 2) {
+                let halfsize = size / 2;
+                let w_r = Math.cos(-2 * Math.PI / size);
+                let w_i = Math.sin(-2 * Math.PI / size);
+                for (let i = 0; i < n; i += size) {
+                    let wr = 1, wi = 0;
+                    for (let j = i; j < i + halfsize; j++) {
+                        let k = j + halfsize;
+                        let tr = wr * real[k] - wi * imag[k];
+                        let ti = wr * imag[k] + wi * real[k];
+                        real[k] = real[j] - tr;
+                        imag[k] = imag[j] - ti;
+                        real[j] += tr;
+                        imag[j] += ti;
+                        let t_wr = wr * w_r - wi * w_i;
+                        wi = wr * w_i + wi * w_r;
+                        wr = t_wr;
+                    }
+                }
+            }
+        }
+    </script>
+</body>
+</html>
