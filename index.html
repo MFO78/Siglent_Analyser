@@ -15,7 +15,8 @@
         ::-webkit-scrollbar { width: 8px; height: 8px; }
         ::-webkit-scrollbar-track { background: #1e293b; }
         ::-webkit-scrollbar-thumb { background: #475569; border-radius: 4px; }
-        .plot-wrapper { position: absolute; top: 0; bottom: 0; left: 0; right: 0; }
+        /* Forced geometry inheritance to prevent WebGL clipping gaps */
+        .plot-wrapper { position: absolute; inset: 0; width: 100%; height: 100%; }
     </style>
 </head>
 <body class="h-screen flex flex-col">
@@ -25,15 +26,22 @@
         <div class="max-w-full mx-auto flex justify-between items-center px-4">
             <div>
                 <h1 class="text-2xl font-bold text-blue-400">Siglent Data Analyser Pro</h1>
-                <p class="text-xs text-slate-400 mt-1">Manual LOD & High-Fidelity Rendering</p>
+                <p class="text-xs text-slate-400 mt-1">Dual-Domain DSP & Real-Time SNR Telemetry</p>
             </div>
             
             <div class="flex items-center space-x-8">
-                <div class="flex space-x-4 items-center border-r border-slate-700 pr-8">
-                    <label class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded shadow cursor-pointer transition">
-                        <span>Load CSV File</span>
-                        <input type="file" id="fileInput" accept=".csv" class="hidden">
-                    </label>
+                <div class="flex items-center space-x-4 border-r border-slate-700 pr-8">
+                    <div class="flex flex-col items-center justify-center">
+                        <label class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-1.5 rounded shadow cursor-pointer transition">
+                            <span>Load CSV File</span>
+                            <input type="file" id="fileInput" accept=".csv" class="hidden">
+                        </label>
+                        <span id="loadedFileName" class="text-[10px] text-slate-400 mt-1 truncate max-w-[150px]" title="No file loaded"></span>
+                    </div>
+                    <button onclick="exportToPNG()" class="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-1.5 rounded shadow cursor-pointer transition flex items-center space-x-2">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                        <span>Export PNG</span>
+                    </button>
                 </div>
                 
                 <div class="text-sm font-bold text-slate-400 tracking-widest uppercase">
@@ -53,13 +61,40 @@
     <main id="workspace" class="flex flex-row flex-grow overflow-hidden hidden">
         
         <!-- Oscilloscope Control Sidebar -->
-        <aside id="sidebar" class="w-72 bg-slate-800 border-r border-slate-700 p-4 flex flex-col overflow-y-auto flex-shrink-0 z-10 shadow-lg">
+        <aside id="sidebar" class="w-[320px] bg-slate-800 border-r border-slate-700 p-4 flex flex-col overflow-y-auto flex-shrink-0 z-10 shadow-lg">
             <h2 class="text-sm font-bold text-slate-400 uppercase tracking-wider mb-4 border-b border-slate-600 pb-2">Oscilloscope Controls</h2>
             
-            <div id="channelControls" class="space-y-6">
+            <div id="channelControls" class="space-y-4">
                 <!-- Dynamically injected via JS -->
             </div>
             
+            <!-- DSP Filter Settings -->
+            <div class="mt-6 pt-4 border-t border-slate-600">
+                <div class="flex items-center justify-between mb-2">
+                    <h3 class="text-xs font-semibold text-slate-300">Digital Filter (DSP)</h3>
+                    <label class="flex items-center space-x-2 text-xs text-slate-300 cursor-pointer">
+                        <input type="checkbox" id="lpfToggle" class="form-checkbox rounded bg-slate-800 border-slate-600 text-blue-500" onchange="toggleLPF()">
+                        <span>Plot Trace</span>
+                    </label>
+                </div>
+                <div>
+                    <label class="text-[10px] text-slate-400 flex justify-between">
+                        <span>Time Const &amp; Cutoff (&tau; | f<sub>c</sub>)</span>
+                        <span id="lpfValueDisplay" class="font-mono text-blue-400"></span>
+                    </label>
+                    <input type="range" id="lpfSlider" min="0" max="5" step="0.01" value="1" class="w-full mt-1" oninput="updateLPFDisplay()" onchange="toggleLPF()">
+                </div>
+            </div>
+
+            <!-- Signal Metrics Dashboard -->
+            <div class="mt-6 pt-4 border-t border-slate-600">
+                <h3 class="text-xs font-semibold text-slate-300 mb-2">Signal Metrics (Visible Region)</h3>
+                <div id="metricsContent" class="space-y-2">
+                    <!-- Metrics continuously injected here -->
+                </div>
+            </div>
+
+            <!-- Timebase & Scaling -->
             <div class="mt-6 pt-4 border-t border-slate-600">
                 <h3 id="xAxisTitle" class="text-xs font-semibold text-slate-300 mb-2">Timebase (X-Axis)</h3>
                 <div class="grid grid-cols-2 gap-2 mb-2">
@@ -95,6 +130,14 @@
                     <button id="tabFreq" class="pb-2 px-1 font-medium tab-inactive transition" onclick="switchTab('freq')">Frequency Domain (FFT)</button>
                 </div>
                 <div id="fftControls" class="pb-2 hidden flex space-x-4 items-center">
+                    <label class="flex items-center space-x-2 text-sm text-slate-300 cursor-pointer border-r border-slate-700 pr-4" title="Switch frequency magnitude between Logarithmic (dBV) and Linear (V).">
+                        <input type="checkbox" id="logYFreqToggle" class="form-checkbox rounded bg-slate-900 border-slate-600 text-blue-500" onchange="recalculateFFT(true)" checked>
+                        <span>Log Y-Axis (dB)</span>
+                    </label>
+                    <label class="flex items-center space-x-2 text-sm text-slate-300 cursor-pointer border-r border-slate-700 pr-4" title="Switch frequency axis between linear and multi-decade logarithmic scales.">
+                        <input type="checkbox" id="logFreqToggle" class="form-checkbox rounded bg-slate-900 border-slate-600 text-blue-500" onchange="toggleLogScale()">
+                        <span>Log X-Axis</span>
+                    </label>
                     <label class="flex items-center space-x-2 text-sm text-slate-300 cursor-pointer border-r border-slate-700 pr-4" title="Compute FFT only for the time-domain region currently visible on screen.">
                         <input type="checkbox" id="viewportFftToggle" class="form-checkbox rounded bg-slate-900 border-slate-600 text-blue-500" onchange="recalculateFFT(true)">
                         <span>Viewport Only</span>
@@ -139,7 +182,116 @@
             modeBarButtonsToRemove: ['lasso2d', 'select2d', 'autoScale2d']
         };
 
-        // Fast Binary Search for O(1) Zoom Slicing
+        // Layout Hook for Zoom Preservation
+        function preserveAxes(targetPlotId, layout) {
+            const plotDiv = document.getElementById(targetPlotId);
+            if (!plotDiv || !plotDiv.layout) return;
+            const oldLayout = plotDiv.layout;
+
+            if (oldLayout.xaxis && oldLayout.xaxis.range && oldLayout.xaxis.autorange !== true) {
+                layout.xaxis.range = [...oldLayout.xaxis.range];
+                layout.xaxis.autorange = false;
+            }
+            if (oldLayout.xaxis && oldLayout.xaxis.type) {
+                layout.xaxis.type = oldLayout.xaxis.type;
+            }
+
+            for (let i = 0; i < parsedData.channels.length; i++) {
+                let yKey = i === 0 ? 'yaxis' : `yaxis${i+1}`;
+                if (oldLayout[yKey] && oldLayout[yKey].range && oldLayout[yKey].autorange !== true) {
+                    layout[yKey].range = [...oldLayout[yKey].range];
+                    layout[yKey].autorange = false;
+                }
+            }
+        }
+
+        // Advanced Export Integration with Dynamic Metdata Overlay
+        function exportToPNG() {
+            const plotId = currentActiveTab === 'time' ? 'plotTime' : 'plotFreq';
+            const plotDiv = document.getElementById(plotId);
+            if (!plotDiv || plotDiv.innerHTML === '') return;
+
+            showLoader('Generating Technical Export...');
+
+            const filename = document.getElementById('loadedFileName').innerText || 'No File';
+            const sr = parsedData.metadata['Sample Rate'] || 'N/A';
+            const len = parsedData.length.toLocaleString();
+            
+            const lpfEnabled = document.getElementById('lpfToggle').checked;
+            const lpfDisplay = document.getElementById('lpfValueDisplay').innerText;
+            const lpfText = lpfEnabled ? lpfDisplay + ' (Active Plot)' : lpfDisplay + ' (Telemetry Only)'; 
+            
+            let metricsStr = '';
+            const metricsNodes = document.querySelectorAll('#metricsContent > div.bg-slate-900');
+            metricsNodes.forEach(node => {
+                const chName = node.querySelector('.font-bold').innerText.split(' ')[0];
+                const values = node.querySelectorAll('.text-right');
+                if (values.length === 3) {
+                    metricsStr += `<br><b>${chName}</b> [ SNR: ${values[0].innerText} | Sig: ${values[1].innerText} | Noise: ${values[2].innerText} ]`;
+                }
+            });
+
+            const headerText = `<b>File:</b> ${filename}    |    <b>SR:</b> ${sr}    |    <b>Points:</b> ${len}<br><b>Filter (\u03C4 | fc):</b> ${lpfText}${metricsStr}`;
+
+            const originalMargin = plotDiv.layout.margin ? { ...plotDiv.layout.margin } : { l: 60, r: 20, t: 30, b: 50 };
+            const originalAnnotations = plotDiv.layout.annotations ? [...plotDiv.layout.annotations] : [];
+
+            const visibleCount = getVisibleChannels().filter(v=>v).length;
+            const addedHeight = 60 + (visibleCount * 20);
+            
+            const exportAnnotations = [...originalAnnotations, {
+                text: headerText,
+                xref: 'paper', yref: 'paper',
+                x: 0.5, y: 1.0,
+                xanchor: 'center', yanchor: 'bottom',
+                yshift: 20,
+                showarrow: false,
+                font: { size: 13, color: '#f8fafc', family: 'Courier New, monospace' },
+                bgcolor: 'rgba(15, 23, 42, 0.95)',
+                bordercolor: '#3b82f6',
+                borderwidth: 1,
+                borderpad: 12,
+                align: 'center'
+            }];
+
+            Plotly.relayout(plotId, { 
+                annotations: exportAnnotations, 
+                'margin.t': originalMargin.t + addedHeight 
+            }).then(() => {
+                const domainSuffix = currentActiveTab === 'time' ? 'TimeDomain' : 'FreqDomain';
+                const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+                const outFilename = `Siglent_Analysis_${domainSuffix}_${dateStr}`;
+                
+                Plotly.downloadImage(plotDiv, {format: 'png', width: 1920, height: 1080, filename: outFilename})
+                .then(() => {
+                    Plotly.relayout(plotId, { annotations: originalAnnotations, 'margin.t': originalMargin.t });
+                    hideLoader();
+                });
+            });
+        }
+
+        // UI & Math Helpers
+        function formatFreq(hz) {
+            if (hz >= 1e6) return (hz / 1e6).toFixed(2) + ' MHz';
+            if (hz >= 1e3) return (hz / 1e3).toFixed(2) + ' kHz';
+            return hz.toFixed(1) + ' Hz';
+        }
+
+        function updateLPFDisplay() {
+            const val = parseFloat(document.getElementById('lpfSlider').value);
+            const tauUs = Math.pow(10, val); 
+            const tauS = tauUs * 1e-6;
+            const fc = 1 / (2 * Math.PI * tauS); // Cutoff freq for single-pole analog equivalent
+            
+            const display = document.getElementById('lpfValueDisplay');
+            let tauStr = tauUs >= 1000 ? (tauUs / 1000).toFixed(2) + ' ms' : tauUs.toFixed(1) + ' &micro;s';
+            let fcStr = formatFreq(fc);
+            
+            display.innerHTML = `${tauStr} <span class="text-slate-500 mx-1">|</span> <span class="text-indigo-400">${fcStr}</span>`;
+            updateMetricsUI(); // Push metrics instantly upon slide
+        }
+        updateLPFDisplay();
+
         function binarySearch(arr, val) {
             let start = 0, end = arr.length - 1;
             while (start <= end) {
@@ -151,12 +303,20 @@
             return Math.max(0, end);
         }
 
+        function forcePlotlyResize() {
+            setTimeout(() => {
+                const pT = document.getElementById('plotTime');
+                const pF = document.getElementById('plotFreq');
+                if (pT && pT.innerHTML !== '') Plotly.Plots.resize(pT);
+                if (pF && pF.innerHTML !== '') Plotly.Plots.resize(pF);
+            }, 50); 
+        }
+
         // UI Interactions
         document.getElementById('fileInput').addEventListener('change', handleFileUpload);
         window.addEventListener('resize', () => {
             isRelayoutTriggered = true;
-            if(currentActiveTab === 'time') Plotly.Plots.resize('plotTime');
-            if(currentActiveTab === 'freq') Plotly.Plots.resize('plotFreq');
+            forcePlotlyResize();
             setTimeout(() => { isRelayoutTriggered = false; }, 150);
         });
 
@@ -170,8 +330,10 @@
             if (xMinLabel) xMinLabel.innerText = isFreq ? 'Min (Hz)' : 'Min (s)';
             if (xMaxLabel) xMaxLabel.innerText = isFreq ? 'Max (Hz)' : 'Max (s)';
             
-            document.querySelectorAll('.y-axis-label-min').forEach(el => el.innerText = isFreq ? 'Min (dBV)' : 'Min (V)');
-            document.querySelectorAll('.y-axis-label-max').forEach(el => el.innerText = isFreq ? 'Max (dBV)' : 'Max (V)');
+            const useLogY = document.getElementById('logYFreqToggle') ? document.getElementById('logYFreqToggle').checked : true;
+            
+            document.querySelectorAll('.y-axis-label-min').forEach(el => el.innerText = isFreq ? (useLogY ? 'Min (dBV)' : 'Min (V)') : 'Min (V)');
+            document.querySelectorAll('.y-axis-label-max').forEach(el => el.innerText = isFreq ? (useLogY ? 'Max (dBV)' : 'Max (V)') : 'Max (V)');
         }
 
         function populateSidebarFromPlot(plotId) {
@@ -181,11 +343,17 @@
             
             try {
                 if(layout.xaxis && layout.xaxis.range) {
-                    const r0 = layout.xaxis.range[0];
-                    const r1 = layout.xaxis.range[1];
+                    let r0 = layout.xaxis.range[0];
+                    let r1 = layout.xaxis.range[1];
+                    
+                    if (layout.xaxis.type === 'log') {
+                        r0 = Math.pow(10, r0);
+                        r1 = Math.pow(10, r1);
+                    }
+                    
                     if (r0 !== undefined && r1 !== undefined) {
-                        document.getElementById('xMin').value = Number(r0).toExponential(3);
-                        document.getElementById('xMax').value = Number(r1).toExponential(3);
+                        document.getElementById('xMin').value = Number(r0).toExponential(5);
+                        document.getElementById('xMax').value = Number(r1).toExponential(5);
                     }
                 }
                 
@@ -195,13 +363,13 @@
                         const yr0 = yAxis.range[0];
                         const yr1 = yAxis.range[1];
                         if (yr0 !== undefined && yr1 !== undefined) {
-                            document.getElementById(`yMin${idx}`).value = Number(yr0).toFixed(3);
-                            document.getElementById(`yMax${idx}`).value = Number(yr1).toFixed(3);
+                            document.getElementById(`yMin${idx}`).value = Number(yr0).toFixed(4);
+                            document.getElementById(`yMax${idx}`).value = Number(yr1).toFixed(4);
                         }
                     }
                 });
             } catch (error) {
-                console.warn("Plotly layout properties not fully initialised. Deferring UI update.", error);
+                console.warn("Plotly layout properties not fully initialised.", error);
             }
         }
 
@@ -222,7 +390,6 @@
                 plotFreq.classList.add('hidden');
                 fftControls.classList.add('hidden');
                 
-                Plotly.Plots.resize('plotTime');
                 updateSidebarLabels();
                 populateSidebarFromPlot('plotTime');
             } else {
@@ -232,15 +399,22 @@
                 plotFreq.classList.remove('hidden');
                 fftControls.classList.remove('hidden');
                 
-                if (plotFreq.innerHTML === '') {
-                    recalculateFFT(true); 
-                } else {
-                    Plotly.Plots.resize('plotFreq');
+                if (plotFreq.innerHTML === '') recalculateFFT(true, true); 
+                else {
                     updateSidebarLabels();
                     populateSidebarFromPlot('plotFreq');
                 }
             }
+            
+            forcePlotlyResize();
             setTimeout(() => { isRelayoutTriggered = false; }, 150);
+        }
+        
+        function toggleLogScale() {
+            if (currentActiveTab !== 'freq') return;
+            const isLog = document.getElementById('logFreqToggle').checked;
+            Plotly.relayout('plotFreq', { 'xaxis.type': isLog ? 'log' : 'linear' });
+            setTimeout(() => populateSidebarFromPlot('plotFreq'), 50);
         }
 
         const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -254,11 +428,18 @@
         function hideLoader() {
             document.getElementById('loader').style.display = 'none';
             document.getElementById('workspace').classList.remove('hidden');
+            forcePlotlyResize();
         }
 
         async function handleFileUpload(event) {
             const file = event.target.files[0];
             if (!file) return;
+
+            const fileNameDisplay = document.getElementById('loadedFileName');
+            if (fileNameDisplay) {
+                fileNameDisplay.innerText = file.name;
+                fileNameDisplay.title = file.name;
+            }
 
             showLoader('Reading file into memory...');
             await sleep(50); 
@@ -298,7 +479,6 @@
 
             const cleanNum = (str) => {
                 if (!str) return 0;
-                // Handle legacy European headers silently while preferring standards
                 return parseFloat(str.replace(/[^0-9.,-]/g, '').replace(',', '.'));
             };
 
@@ -328,8 +508,10 @@
             parsedData.channels = Array.from({length: numChannels}, (_, i) => ({
                 name: `CH${i+1}`,
                 data: new Float64Array(length),
-                fftMag: null,
-                fftFreq: null
+                fftMag: null, fftFreq: null,
+                fftMagLpf: null, fftFreqLpf: null,
+                activeMag: null, activeFreq: null,
+                activeMagLpf: null, activeFreqLpf: null
             }));
             
             parsedData.timeVector = new Float64Array(length);
@@ -344,7 +526,6 @@
 
             let validRows = 0;
 
-            // Highly optimised, standard CSV parsing loop (O(N))
             for (let i = dataStartIndex; i < lines.length && validRows < length; i++) {
                 let line = lines[i].trim();
                 if (line.length < 5) continue; 
@@ -365,17 +546,16 @@
             showLoader('Rendering Initial Subplots...');
             await sleep(50);
             
-            await renderTimeDomain();
+            // Override preset zoom logic on first fresh load
+            await renderTimeDomain(false);
+            updateMetricsUI();
             
             hideLoader();
             isRelayoutTriggered = true; 
             
-            await Plotly.Plots.resize('plotTime');
-            
             setTimeout(() => {
                 updateSidebarLabels();
                 populateSidebarFromPlot('plotTime');
-                bindZoomEvents();
                 isRelayoutTriggered = false;
             }, 100);
         }
@@ -458,30 +638,46 @@
             isRelayoutTriggered = true; 
             if(document.getElementById('plotTime').innerHTML !== '') Plotly.relayout('plotTime', layoutUpdate);
             if(document.getElementById('plotFreq').innerHTML !== '') Plotly.relayout('plotFreq', layoutUpdate);
+            forcePlotlyResize();
             setTimeout(() => { isRelayoutTriggered = false; }, 50);
         }
 
         function toggleChannel(idx) {
             const isChecked = document.getElementById(`toggleCh${idx}`).checked;
-            const updateTrace = { visible: isChecked ? true : false }; 
+            const lpfEnabled = document.getElementById('lpfToggle').checked;
             
             if(document.getElementById('plotTime').innerHTML !== '') {
-                Plotly.restyle('plotTime', updateTrace, [idx]);
+                const timeIndices = [idx];
+                if (lpfEnabled) timeIndices.push(idx + parsedData.channels.length); 
+                Plotly.restyle('plotTime', { visible: isChecked }, timeIndices);
             }
             if(document.getElementById('plotFreq').innerHTML !== '') {
-                Plotly.restyle('plotFreq', updateTrace, [idx]);
+                const freqIndices = [idx];
+                if (lpfEnabled) freqIndices.push(idx + parsedData.channels.length);
+                Plotly.restyle('plotFreq', { visible: isChecked }, freqIndices);
             }
             
             updatePlotLayouts();
+            updateMetricsUI();
         }
 
         function applyScales() {
-            const xMin = parseFloat(document.getElementById('xMin').value);
-            const xMax = parseFloat(document.getElementById('xMax').value);
-            
+            const xMinRaw = parseFloat(document.getElementById('xMin').value);
+            const xMaxRaw = parseFloat(document.getElementById('xMax').value);
             const layoutUpdate = {};
             
-            if (!isNaN(xMin) && !isNaN(xMax)) {
+            const targetPlot = currentActiveTab === 'time' ? 'plotTime' : 'plotFreq';
+            const plotDiv = document.getElementById(targetPlot);
+            
+            if (!isNaN(xMinRaw) && !isNaN(xMaxRaw)) {
+                let xMin = xMinRaw;
+                let xMax = xMaxRaw;
+                
+                if (plotDiv && plotDiv.layout && plotDiv.layout.xaxis && plotDiv.layout.xaxis.type === 'log') {
+                    xMin = Math.log10(Math.max(xMin, 1e-6));
+                    xMax = Math.log10(Math.max(xMax, 1e-6));
+                }
+                
                 layoutUpdate['xaxis.range'] = [xMin, xMax];
                 layoutUpdate['xaxis.autorange'] = false;
             }
@@ -500,25 +696,154 @@
             });
 
             if (Object.keys(layoutUpdate).length > 0) {
-                const targetPlot = currentActiveTab === 'time' ? 'plotTime' : 'plotFreq';
+                // Plotly.relayout natively fires 'plotly_relayout', which handleZoom automatically intercepts to process LOD!
                 Plotly.relayout(targetPlot, layoutUpdate);
             }
         }
 
-        // --- Manual LOD Trigger ---
+        // --- DSP Operations ---
+        function applyIIRFilter(rawArray, startIndex, endIndex, alpha, samplesInTau) {
+            const preRoll = Math.min(startIndex, samplesInTau * 5); 
+            const filterStart = startIndex - preRoll;
+            const filterLen = endIndex - filterStart + 1;
+            
+            const filtered = new Float64Array(filterLen);
+            filtered[0] = rawArray[filterStart];
+            
+            for (let k = 1; k < filterLen; k++) {
+                filtered[k] = alpha * rawArray[filterStart + k] + (1 - alpha) * filtered[k-1];
+            }
+            return filtered.subarray(preRoll); 
+        }
+
+        function calculateMetrics(raw, lpf, dt) {
+            let n = raw.length;
+            if(n < 2) return { snr: 0, sigFreq: 0, noiseFreq: 0 };
+            
+            let sumRaw = 0, sumLpf = 0;
+            for(let i=0; i<n; i++) { sumRaw += raw[i]; sumLpf += lpf[i]; }
+            let meanRaw = sumRaw / n; let meanLpf = sumLpf / n;
+            
+            let varSig = 0, varNoise = 0, zcSig = 0, zcNoise = 0;
+            let prevSig = lpf[0] - meanLpf;
+            let prevNoise = (raw[0] - lpf[0]) - (meanRaw - meanLpf);
+            
+            for(let i=0; i<n; i++) {
+                let sigNorm = lpf[i] - meanLpf;
+                let noiseNorm = (raw[i] - lpf[i]) - (meanRaw - meanLpf);
+                
+                varSig += sigNorm * sigNorm;
+                varNoise += noiseNorm * noiseNorm;
+                
+                if (i > 0) {
+                    if ((sigNorm >= 0 && prevSig < 0) || (sigNorm < 0 && prevSig >= 0)) zcSig++;
+                    if ((noiseNorm >= 0 && prevNoise < 0) || (noiseNorm < 0 && prevNoise >= 0)) zcNoise++;
+                }
+                prevSig = sigNorm; prevNoise = noiseNorm;
+            }
+            
+            varSig /= n; varNoise /= n;
+            let snr = (varNoise < 1e-12) ? 100 : 10 * Math.log10(varSig / varNoise);
+            
+            let totalTime = n * dt;
+            return { snr: snr, sigFreq: zcSig / (2 * totalTime), noiseFreq: zcNoise / (2 * totalTime) };
+        }
+
+        function updateMetricsUI() {
+            // Continously map metrics dynamically regardless of visual LPF plot state
+            const container = document.getElementById('metricsContent');
+            if (!parsedData.timeVector) return;
+            
+            let tMin = parsedData.timeVector[0];
+            let tMax = parsedData.timeVector[parsedData.length - 1];
+            const timePlot = document.getElementById('plotTime');
+            if (timePlot && timePlot.layout && timePlot.layout.xaxis && timePlot.layout.xaxis.range) {
+                tMin = timePlot.layout.xaxis.range[0];
+                tMax = timePlot.layout.xaxis.range[1];
+            }
+            
+            let dt = parsedData.interval;
+            const tauUs = Math.pow(10, parseFloat(document.getElementById('lpfSlider').value));
+            const tau = tauUs * 1e-6;
+            let alpha = dt / (tau + dt);
+            let samplesInTau = Math.ceil(tau / dt);
+            
+            let html = '';
+            const visibleMask = getVisibleChannels();
+            
+            for (let i = 0; i < parsedData.channels.length; i++) {
+                if (!visibleMask[i]) continue;
+                const ch = parsedData.channels[i];
+                
+                let startIndex = binarySearch(parsedData.timeVector, tMin);
+                let endIndex = binarySearch(parsedData.timeVector, tMax);
+                startIndex = Math.max(0, startIndex - 2);
+                endIndex = Math.min(parsedData.timeVector.length - 1, endIndex + 2);
+                
+                const rawSlice = ch.data.subarray(startIndex, endIndex + 1);
+                // Compute non-rendered slice to generate persistent background metrics
+                const lpfSlice = applyIIRFilter(ch.data, startIndex, endIndex, alpha, samplesInTau);
+                
+                let m = calculateMetrics(rawSlice, lpfSlice, dt);
+                const color = colors[i % colors.length];
+                
+                html += `
+                <div class="bg-slate-900 rounded p-2 border-l-2 mb-2" style="border-color: ${color}">
+                    <div class="text-[10px] font-bold text-slate-300 mb-1">${ch.name} Dynamics</div>
+                    <div class="grid grid-cols-2 gap-1 text-[10px]">
+                        <div class="text-slate-400">SNR:</div><div class="text-right text-blue-300 font-mono">${m.snr.toFixed(1)} dB</div>
+                        <div class="text-slate-400">Sig Freq:</div><div class="text-right text-blue-300 font-mono">${formatFreq(m.sigFreq)}</div>
+                        <div class="text-slate-400">Noise Freq:</div><div class="text-right text-blue-300 font-mono">${formatFreq(m.noiseFreq)}</div>
+                    </div>
+                </div>`;
+            }
+            container.innerHTML = html;
+        }
+
+        function toggleLPF() {
+            if (parsedData.channels.length === 0) return;
+            
+            showLoader('Applying Digital Filter...');
+            setTimeout(async () => {
+                await renderTimeDomain(true); 
+                
+                const plotFreq = document.getElementById('plotFreq');
+                if (plotFreq && plotFreq.innerHTML !== '') {
+                    await recalculateFFT(true, true); 
+                }
+
+                applyHighFidelity(); 
+                hideLoader();
+            }, 50);
+        }
+
         function applyHighFidelity() {
             const domain = currentActiveTab;
             const plotId = domain === 'time' ? 'plotTime' : 'plotFreq';
-            const xMin = parseFloat(document.getElementById('xMin').value);
-            const xMax = parseFloat(document.getElementById('xMax').value);
+            const plotDiv = document.getElementById(plotId);
+            
+            let xMin, xMax;
+            if (plotDiv && plotDiv.layout && plotDiv.layout.xaxis && plotDiv.layout.xaxis.range) {
+                xMin = plotDiv.layout.xaxis.range[0];
+                xMax = plotDiv.layout.xaxis.range[1];
+                
+                if (plotDiv.layout.xaxis.type === 'log') {
+                    xMin = Math.pow(10, xMin);
+                    xMax = Math.pow(10, xMax);
+                }
+            } else {
+                xMin = parseFloat(document.getElementById('xMin').value);
+                xMax = parseFloat(document.getElementById('xMax').value);
+            }
             
             if (isNaN(xMin) || isNaN(xMax)) return;
             
             showLoader('Enhancing Resolution...');
             setTimeout(() => {
                 updateDynamicTraces(plotId, domain, xMin, xMax);
+                updateMetricsUI();
                 hideLoader();
-            }, 50); // Short delay to allow UI to render the loader
+            }, 50); 
         }
 
         function autoScale() {
@@ -529,20 +854,15 @@
             });
             
             const targetPlot = currentActiveTab === 'time' ? 'plotTime' : 'plotFreq';
+            // Plotly.relayout natively fires 'plotly_relayout', which handleZoom automatically intercepts to process LOD!
             Plotly.relayout(targetPlot, layoutUpdate);
-            
-            // Revert back to the global macro-decimation view
-            setTimeout(() => {
-                updateDynamicTraces(targetPlot, currentActiveTab); 
-                populateSidebarFromPlot(targetPlot);
-            }, 100);
         }
 
         function minMaxDecimate(x, y, targetPoints) {
             const n = x.length;
             if (n <= targetPoints) return { x: Array.from(x), y: Array.from(y) };
             
-            const blockSize = Math.floor(n / (targetPoints / 2));
+            const blockSize = Math.ceil(n / (targetPoints / 2));
             const resX = new Float64Array(targetPoints);
             const resY = new Float64Array(targetPoints);
             let idx = 0;
@@ -571,10 +891,20 @@
 
         function updateDynamicTraces(plotId, domain, xMin, xMax) {
             const isFreq = domain === 'freq';
-            const tracesX = [];
-            const tracesY = [];
-            const indices = [];
+            const tracesX = []; const tracesY = []; const indices = [];
+            const tracesX_lpf = []; const tracesY_lpf = []; const indices_lpf = [];
+            
             const visibleMask = getVisibleChannels();
+            const lpfEnabled = document.getElementById('lpfToggle').checked;
+            
+            let dt = parsedData.interval;
+            let alpha = 1; let samplesInTau = 0;
+            if (!isFreq && lpfEnabled) {
+                const tauUs = Math.pow(10, parseFloat(document.getElementById('lpfSlider').value));
+                const tau = tauUs * 1e-6;
+                alpha = dt / (tau + dt);
+                samplesInTau = Math.ceil(tau / dt);
+            }
 
             for (let i = 0; i < parsedData.channels.length; i++) {
                 if (!visibleMask[i]) continue;
@@ -583,9 +913,9 @@
                 let rawX, rawY;
                 
                 if (isFreq) {
-                    if (!ch.fftMag) continue; 
-                    rawX = ch.fftFreq;
-                    rawY = ch.fftMag;
+                    if (!ch.activeMag) continue; 
+                    rawX = ch.activeFreq;
+                    rawY = ch.activeMag;
                 } else {
                     rawX = parsedData.timeVector;
                     rawY = ch.data;
@@ -597,38 +927,88 @@
                 if (xMin !== undefined && xMax !== undefined) {
                     startIndex = binarySearch(rawX, xMin);
                     endIndex = binarySearch(rawX, xMax);
-                    if(endIndex < rawX.length - 1) endIndex++;
+                    startIndex = Math.max(0, startIndex - 2);
+                    endIndex = Math.min(rawX.length - 1, endIndex + 2);
                 }
 
+                // 1. Raw Slicing
                 const sliceX = rawX.subarray(startIndex, endIndex + 1);
                 const sliceY = rawY.subarray(startIndex, endIndex + 1);
-                
                 const decimated = minMaxDecimate(sliceX, sliceY, 8000);
                 tracesX.push(decimated.x);
                 tracesY.push(decimated.y);
                 indices.push(i);
+
+                // 2. LPF Slicing - Enforced alignment padding arrays if data skips
+                if (lpfEnabled) {
+                    if (!isFreq) {
+                        const sliceY_lpf = applyIIRFilter(ch.data, startIndex, endIndex, alpha, samplesInTau);
+                        const decLpf = minMaxDecimate(sliceX, sliceY_lpf, 8000);
+                        tracesX_lpf.push(decLpf.x);
+                        tracesY_lpf.push(decLpf.y);
+                    } else {
+                        if (ch.activeMagLpf && ch.activeFreqLpf) {
+                            const lpfX_slice = ch.activeFreqLpf.subarray(startIndex, endIndex + 1);
+                            const lpfY_slice = ch.activeMagLpf.subarray(startIndex, endIndex + 1);
+                            const decLpf = minMaxDecimate(lpfX_slice, lpfY_slice, 8000);
+                            tracesX_lpf.push(decLpf.x);
+                            tracesY_lpf.push(decLpf.y);
+                        } else {
+                            // Failsafe execution alignment: ensures Plotly webGL indices never desync
+                            tracesX_lpf.push([]);
+                            tracesY_lpf.push([]);
+                        }
+                    }
+                    indices_lpf.push(i + parsedData.channels.length); 
+                }
             }
 
-            if (indices.length > 0) {
-                const update = { x: tracesX, y: tracesY };
-                Plotly.restyle(plotId, update, indices);
+            if (indices.length > 0) Plotly.restyle(plotId, { x: tracesX, y: tracesY }, indices);
+            if (lpfEnabled && indices_lpf.length > 0) {
+                Plotly.restyle(plotId, { x: tracesX_lpf, y: tracesY_lpf }, indices_lpf);
             }
+            forcePlotlyResize();
         }
 
         function bindZoomEvents() {
-            // Decoupled from automatic LOD re-decimation to prevent thread locking.
-            // Zooming now strictly relies on CSS/SVG stretching, awaiting explicit manual enhancement.
             const handleZoom = (e, domain) => {
                 if (isRelayoutTriggered) return;
+                
+                // DECONSTRUCT/DIAGNOSE: Mutex Condition
+                // Actively suppress programmatic resizing loops. Only trigger LOD if the event payload ('e')
+                // explicitly contains user-manipulated axis boundaries or an autoscale command.
+                const isAxisModifier = e && Object.keys(e).some(k => 
+                    k.includes('range') || k.includes('autorange') || k.includes('type')
+                );
+                
+                if (!isAxisModifier) return;
+
                 const plotId = domain === 'time' ? 'plotTime' : 'plotFreq';
-                setTimeout(() => populateSidebarFromPlot(plotId), 50);
+                
+                isRelayoutTriggered = true; // Engage Thread Lock
+                
+                setTimeout(() => {
+                    populateSidebarFromPlot(plotId);
+                    updateMetricsUI();
+                    applyHighFidelity();
+                    
+                    // Release the thread lock AFTER the LOD rendering cycle completes completely
+                    setTimeout(() => { isRelayoutTriggered = false; }, 250); 
+                }, 50);
             };
 
             const plotTime = document.getElementById('plotTime');
             const plotFreq = document.getElementById('plotFreq');
             
-            if(plotTime) plotTime.on('plotly_relayout', (e) => handleZoom(e, 'time'));
-            if(plotFreq) plotFreq.on('plotly_relayout', (e) => handleZoom(e, 'freq'));
+            // Memory Failsafe: Purge old event listeners to prevent duplicate executions. Safely check for handler existence.
+            if(plotTime && plotTime.removeAllListeners) {
+                plotTime.removeAllListeners('plotly_relayout');
+                plotTime.on('plotly_relayout', (e) => handleZoom(e, 'time'));
+            }
+            if(plotFreq && plotFreq.removeAllListeners) {
+                plotFreq.removeAllListeners('plotly_relayout');
+                plotFreq.on('plotly_relayout', (e) => handleZoom(e, 'freq'));
+            }
         }
 
         function generateSubplotLayout(numChannels, xTitle) {
@@ -673,179 +1053,82 @@
             return layout;
         }
 
-        async function renderTimeDomain() {
+        async function renderTimeDomain(preserveScale = true) {
             const traces = [];
             const visibleMask = getVisibleChannels();
+            const lpfEnabled = document.getElementById('lpfToggle').checked;
 
             for (let i = 0; i < parsedData.channels.length; i++) {
                 const ch = parsedData.channels[i];
                 const decimated = minMaxDecimate(parsedData.timeVector, ch.data, 8000);
-                
                 traces.push({
-                    x: decimated.x,
-                    y: decimated.y,
-                    name: ch.name,
-                    type: 'scatter', 
-                    mode: 'lines',
-                    xaxis: 'x',
-                    yaxis: i === 0 ? 'y' : `y${i + 1}`,
+                    x: decimated.x, y: decimated.y, name: ch.name + (lpfEnabled ? ' (Raw)' : ''),
+                    type: 'scatter', mode: 'lines', xaxis: 'x', yaxis: i === 0 ? 'y' : `y${i + 1}`,
                     visible: visibleMask[i] ? true : false,
-                    opacity: 1, 
-                    line: { width: 1.5, color: colors[i % colors.length] }
+                    opacity: lpfEnabled ? 0.25 : 1.0, 
+                    line: { width: lpfEnabled ? 1.0 : 1.5, color: colors[i % colors.length] }
                 });
+            }
+
+            if (lpfEnabled) {
+                const tauUs = Math.pow(10, parseFloat(document.getElementById('lpfSlider').value));
+                const dt = parsedData.interval;
+                const alpha = dt / ((tauUs * 1e-6) + dt);
+
+                for (let i = 0; i < parsedData.channels.length; i++) {
+                    const ch = parsedData.channels[i];
+                    const filtered = applyIIRFilter(ch.data, 0, ch.data.length - 1, alpha, 0);
+                    const decimatedLPF = minMaxDecimate(parsedData.timeVector, filtered, 8000);
+                    traces.push({
+                        x: decimatedLPF.x, y: decimatedLPF.y, name: ch.name + ' (LPF)',
+                        type: 'scatter', mode: 'lines', xaxis: 'x', yaxis: i === 0 ? 'y' : `y${i + 1}`,
+                        visible: visibleMask[i] ? true : false,
+                        opacity: 1.0, 
+                        line: { width: 1.8, color: colors[i % colors.length] } 
+                    });
+                }
             }
 
             const layout = generateSubplotLayout(parsedData.channels.length, 'Time (s)');
-            // Ensure WebGL/SVG renders before proceeding
+            if (preserveScale) preserveAxes('plotTime', layout);
+            
             await Plotly.newPlot('plotTime', traces, layout, PLOTLY_CONFIG);
+            forcePlotlyResize();
+            
+            // Re-hook LOD zoom physics after Plotly physically destroys the former canvas
+            bindZoomEvents();
         }
 
-        async function recalculateFFT(forceRecalculate = false) {
-            showLoader('Computing Radix-2 FFT...');
-            await sleep(50);
+        function computeFFTForSlice(slice, dt, windowType, useLogY) {
+            // Failsafe: Prevent NaN crash if time-slice drops below 2 points during viewport modifications
+            if (!slice || slice.length < 2) return { mag: new Float64Array(1), freq: new Float64Array(1) };
+            
+            let n = 1;
+            while (n <= slice.length) n *= 2;
+            n /= 2; 
+            if (n < 2) n = 2; 
 
-            const windowType = document.getElementById('windowFunction').value;
-            const viewportOnly = document.getElementById('viewportFftToggle').checked;
-            const traces = [];
-            const visibleMask = getVisibleChannels();
-
-            // Safely extract the current time domain limits natively from the background plot object
-            let tMin = parsedData.timeVector ? parsedData.timeVector[0] : 0;
-            let tMax = parsedData.timeVector ? parsedData.timeVector[parsedData.length - 1] : 0;
-            const timePlot = document.getElementById('plotTime');
-            if (timePlot && timePlot.layout && timePlot.layout.xaxis && timePlot.layout.xaxis.range) {
-                tMin = timePlot.layout.xaxis.range[0];
-                tMax = timePlot.layout.xaxis.range[1];
+            const real = new Float64Array(n);
+            const imag = new Float64Array(n);
+            
+            for (let j = 0; j < n; j++) {
+                let win = 1;
+                if (windowType === 'hanning') win = 0.5 * (1 - Math.cos(2 * Math.PI * j / (n - 1)));
+                else if (windowType === 'blackman') win = 0.42 - 0.5 * Math.cos(2 * Math.PI * j / (n - 1)) + 0.08 * Math.cos(4 * Math.PI * j / (n - 1));
+                // Force coalescing to strictly block NaN inheritance
+                real[j] = (slice[j] !== undefined ? slice[j] : 0) * win;
+                imag[j] = 0;
             }
 
-            for (let i = 0; i < parsedData.channels.length; i++) {
-                const ch = parsedData.channels[i];
-                let activeMag, activeFreq;
-                
-                if (viewportOnly) {
-                    // Extract strictly the visible time array bounds via binary search
-                    let startIndex = binarySearch(parsedData.timeVector, tMin);
-                    let endIndex = binarySearch(parsedData.timeVector, tMax);
-                    if (endIndex < parsedData.timeVector.length - 1) endIndex++;
-                    
-                    const slice = ch.data.subarray(startIndex, endIndex + 1);
-                    
-                    // Determine new optimal N for isolated subset
-                    let n = 1;
-                    while (n <= slice.length) n *= 2;
-                    n /= 2; 
-                    if (n < 2) n = 2; // Mathematical guard for extreme micro-zooming
-
-                    const real = new Float64Array(n);
-                    const imag = new Float64Array(n);
-                    
-                    for (let j = 0; j < n; j++) {
-                        let win = 1;
-                        if (windowType === 'hanning') {
-                            win = 0.5 * (1 - Math.cos(2 * Math.PI * j / (n - 1)));
-                        } else if (windowType === 'blackman') {
-                            win = 0.42 - 0.5 * Math.cos(2 * Math.PI * j / (n - 1)) + 0.08 * Math.cos(4 * Math.PI * j / (n - 1));
-                        }
-                        real[j] = slice[j] * win;
-                        imag[j] = 0;
-                    }
-
-                    computeRadix2FFT(real, imag);
-
-                    const halfN = n / 2;
-                    activeMag = new Float64Array(halfN);
-                    activeFreq = new Float64Array(halfN);
-                    const df = parsedData.sampleRate / n;
-
-                    for (let j = 0; j < halfN; j++) {
-                        const magnitude = Math.sqrt(real[j]*real[j] + imag[j]*imag[j]) / n;
-                        activeMag[j] = 20 * Math.log10(magnitude + 1e-12); 
-                        activeFreq[j] = j * df;
-                    }
-                } else {
-                    // Fall back to full array global cache
-                    if (!ch.fftMag || forceRecalculate) {
-                        let n = 1;
-                        while (n <= ch.data.length) n *= 2;
-                        n /= 2; 
-
-                        const real = new Float64Array(n);
-                        const imag = new Float64Array(n);
-                        
-                        for (let j = 0; j < n; j++) {
-                            let win = 1;
-                            if (windowType === 'hanning') {
-                                win = 0.5 * (1 - Math.cos(2 * Math.PI * j / (n - 1)));
-                            } else if (windowType === 'blackman') {
-                                win = 0.42 - 0.5 * Math.cos(2 * Math.PI * j / (n - 1)) + 0.08 * Math.cos(4 * Math.PI * j / (n - 1));
-                            }
-                            real[j] = ch.data[j] * win;
-                            imag[j] = 0;
-                        }
-
-                        computeRadix2FFT(real, imag);
-
-                        const halfN = n / 2;
-                        ch.fftMag = new Float64Array(halfN);
-                        ch.fftFreq = new Float64Array(halfN);
-                        const df = parsedData.sampleRate / n;
-
-                        for (let j = 0; j < halfN; j++) {
-                            const magnitude = Math.sqrt(real[j]*real[j] + imag[j]*imag[j]) / n;
-                            ch.fftMag[j] = 20 * Math.log10(magnitude + 1e-12); 
-                            ch.fftFreq[j] = j * df;
-                        }
-                    }
-                    activeMag = ch.fftMag;
-                    activeFreq = ch.fftFreq;
-                }
-
-                // Execute rendering presentation logic
-                const decimatedFFT = minMaxDecimate(activeFreq, activeMag, 8000);
-
-                traces.push({
-                    x: decimatedFFT.x,
-                    y: decimatedFFT.y,
-                    name: ch.name + ' FFT',
-                    type: 'scatter',
-                    mode: 'lines',
-                    xaxis: 'x',
-                    yaxis: i === 0 ? 'y' : `y${i + 1}`,
-                    visible: visibleMask[i] ? true : false,
-                    opacity: 1, 
-                    line: { width: 1.5, color: colors[i % colors.length] }
-                });
-            }
-
-            const layout = generateSubplotLayout(parsedData.channels.length, 'Frequency (Hz)');
-            await Plotly.newPlot('plotFreq', traces, layout, PLOTLY_CONFIG);
-            
-            hideLoader();
-            isRelayoutTriggered = true;
-            
-            document.getElementById('plotFreq').on('plotly_relayout', (e) => {
-                 if(isRelayoutTriggered) return;
-                 setTimeout(() => populateSidebarFromPlot('plotFreq'), 50);
-            });
-            
-            setTimeout(() => {
-                updateSidebarLabels();
-                populateSidebarFromPlot('plotFreq');
-                isRelayoutTriggered = false;
-            }, 100);
-        }
-
-        function computeRadix2FFT(real, imag) {
-            const n = real.length;
-            let j = 0;
+            let j_idx = 0;
             for (let i = 0; i < n; i++) {
-                if (j > i) {
-                    let tr = real[j]; real[j] = real[i]; real[i] = tr;
-                    let ti = imag[j]; imag[j] = imag[i]; imag[i] = ti;
+                if (j_idx > i) {
+                    let tr = real[j_idx]; real[j_idx] = real[i]; real[i] = tr;
+                    let ti = imag[j_idx]; imag[j_idx] = imag[i]; imag[i] = ti;
                 }
                 let m = n >> 1;
-                while (m >= 1 && j >= m) { j -= m; m >>= 1; }
-                j += m;
+                while (m >= 1 && j_idx >= m) { j_idx -= m; m >>= 1; }
+                j_idx += m;
             }
             for (let size = 2; size <= n; size *= 2) {
                 let halfsize = size / 2;
@@ -857,17 +1140,151 @@
                         let k = j + halfsize;
                         let tr = wr * real[k] - wi * imag[k];
                         let ti = wr * imag[k] + wi * real[k];
-                        real[k] = real[j] - tr;
-                        imag[k] = imag[j] - ti;
-                        real[j] += tr;
-                        imag[j] += ti;
+                        real[k] = real[j] - tr; imag[k] = imag[j] - ti;
+                        real[j] += tr; imag[j] += ti;
                         let t_wr = wr * w_r - wi * w_i;
-                        wi = wr * w_i + wi * w_r;
-                        wr = t_wr;
+                        wi = wr * w_i + wi * w_r; wr = t_wr;
                     }
                 }
             }
+
+            const halfN = n / 2;
+            const mag = new Float64Array(halfN);
+            const freq = new Float64Array(halfN);
+            const df = (1/dt) / n;
+
+            for (let j = 0; j < halfN; j++) {
+                const magnitude = Math.sqrt(real[j]*real[j] + imag[j]*imag[j]) / n;
+                mag[j] = useLogY ? 20 * Math.log10(magnitude + 1e-12) : magnitude; 
+                freq[j] = j * df;
+            }
+            return { mag, freq };
         }
+
+        async function recalculateFFT(forceRecalculate = false, preserveScale = true) {
+            showLoader('Computing Radix-2 FFT...');
+            await sleep(50);
+
+            const windowType = document.getElementById('windowFunction').value;
+            const viewportOnly = document.getElementById('viewportFftToggle').checked;
+            const lpfEnabled = document.getElementById('lpfToggle').checked;
+            const useLogY = document.getElementById('logYFreqToggle') ? document.getElementById('logYFreqToggle').checked : true;
+            
+            const traces = [];
+            const visibleMask = getVisibleChannels();
+
+            let tMin = parsedData.timeVector ? parsedData.timeVector[0] : 0;
+            let tMax = parsedData.timeVector ? parsedData.timeVector[parsedData.length - 1] : 0;
+            const timePlot = document.getElementById('plotTime');
+            if (timePlot && timePlot.layout && timePlot.layout.xaxis && timePlot.layout.xaxis.range) {
+                tMin = timePlot.layout.xaxis.range[0]; tMax = timePlot.layout.xaxis.range[1];
+            }
+
+            let dt = parsedData.interval;
+            let alpha = 1; let samplesInTau = 0;
+            if (lpfEnabled) {
+                const tauUs = Math.pow(10, parseFloat(document.getElementById('lpfSlider').value));
+                alpha = dt / ((tauUs * 1e-6) + dt);
+                samplesInTau = Math.ceil((tauUs * 1e-6) / dt);
+            }
+
+            // Loop 1: Raw Spec
+            for (let i = 0; i < parsedData.channels.length; i++) {
+                const ch = parsedData.channels[i];
+                let rawSlice = ch.data;
+                
+                if (viewportOnly) {
+                    let startIndex = binarySearch(parsedData.timeVector, tMin);
+                    let endIndex = binarySearch(parsedData.timeVector, tMax);
+                    startIndex = Math.max(0, startIndex - 2);
+                    endIndex = Math.min(parsedData.timeVector.length - 1, endIndex + 2);
+                    rawSlice = ch.data.subarray(startIndex, endIndex + 1);
+                }
+
+                if (viewportOnly) {
+                    let res = computeFFTForSlice(rawSlice, dt, windowType, useLogY);
+                    ch.activeMag = res.mag; ch.activeFreq = res.freq;
+                } else {
+                    if (!ch.fftMag || forceRecalculate) {
+                        let res = computeFFTForSlice(rawSlice, dt, windowType, useLogY);
+                        ch.fftMag = res.mag; ch.fftFreq = res.freq;
+                    }
+                    ch.activeMag = ch.fftMag; ch.activeFreq = ch.fftFreq;
+                }
+
+                // Defensive check against execution dropouts
+                const decimatedFFT = (ch.activeFreq && ch.activeMag) 
+                                   ? minMaxDecimate(ch.activeFreq, ch.activeMag, 8000) 
+                                   : { x: [], y: [] };
+                                   
+                traces.push({
+                    x: decimatedFFT.x, y: decimatedFFT.y, name: ch.name + (lpfEnabled ? ' FFT (Raw)' : ' FFT'),
+                    type: 'scatter', mode: 'lines', xaxis: 'x', yaxis: i === 0 ? 'y' : `y${i + 1}`,
+                    visible: visibleMask[i] ? true : false,
+                    opacity: lpfEnabled ? 0.25 : 1, 
+                    line: { width: lpfEnabled ? 1.0 : 1.5, color: colors[i % colors.length] }
+                });
+            }
+
+            // Loop 2: LPF Spec Superimposed
+            if (lpfEnabled) {
+                for (let i = 0; i < parsedData.channels.length; i++) {
+                    const ch = parsedData.channels[i];
+                    
+                    let startIndex = 0; let endIndex = ch.data.length - 1;
+                    if (viewportOnly) {
+                        startIndex = binarySearch(parsedData.timeVector, tMin);
+                        endIndex = binarySearch(parsedData.timeVector, tMax);
+                        startIndex = Math.max(0, startIndex - 2);
+                        endIndex = Math.min(parsedData.timeVector.length - 1, endIndex + 2);
+                    }
+                    
+                    let lpfSlice = applyIIRFilter(ch.data, startIndex, endIndex, alpha, samplesInTau);
+
+                    if (viewportOnly) {
+                        let res = computeFFTForSlice(lpfSlice, dt, windowType, useLogY);
+                        ch.activeMagLpf = res.mag; ch.activeFreqLpf = res.freq;
+                    } else {
+                        if (!ch.fftMagLpf || forceRecalculate) {
+                            let res = computeFFTForSlice(lpfSlice, dt, windowType, useLogY);
+                            ch.fftMagLpf = res.mag; ch.fftFreqLpf = res.freq;
+                        }
+                        ch.activeMagLpf = ch.fftMagLpf; ch.activeFreqLpf = ch.fftFreqLpf;
+                    }
+
+                    // Defensive check against execution dropouts
+                    const decFFTLpf = (ch.activeFreqLpf && ch.activeMagLpf) 
+                                    ? minMaxDecimate(ch.activeFreqLpf, ch.activeMagLpf, 8000) 
+                                    : { x: [], y: [] };
+                                    
+                    traces.push({
+                        x: decFFTLpf.x, y: decFFTLpf.y, name: ch.name + ' FFT (LPF)',
+                        type: 'scatter', mode: 'lines', xaxis: 'x', yaxis: i === 0 ? 'y' : `y${i + 1}`,
+                        visible: visibleMask[i] ? true : false,
+                        opacity: 1, 
+                        line: { width: 1.8, color: colors[i % colors.length] }
+                    });
+                }
+            }
+
+            const layout = generateSubplotLayout(parsedData.channels.length, 'Frequency (Hz)');
+            if (document.getElementById('logFreqToggle').checked) layout.xaxis.type = 'log';
+            if (preserveScale) preserveAxes('plotFreq', layout);
+            
+            await Plotly.newPlot('plotFreq', traces, layout, PLOTLY_CONFIG);
+            forcePlotlyResize();
+            
+            // Re-hook LOD zoom physics after Plotly physically destroys the former canvas
+            bindZoomEvents();
+            
+            hideLoader();
+            
+            setTimeout(() => {
+                updateSidebarLabels();
+                populateSidebarFromPlot('plotFreq');
+            }, 100);
+        }
+
     </script>
 </body>
 </html>
